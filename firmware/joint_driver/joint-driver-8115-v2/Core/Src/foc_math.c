@@ -432,7 +432,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	}
 
 	float gear_ratio_speed = (conf_now->gear_ratio > 0.1f) ? conf_now->gear_ratio : 17.0f;
-	float default_alpha = (gear_ratio_speed <= 1.05f) ? 0.045f : 0.20f;
+	float default_alpha = (gear_ratio_speed <= 1.05f) ? 0.08f : 0.20f;
 	float speed_filter = (conf_now->s_pid_kd_filter > 0.005f) ? conf_now->s_pid_kd_filter : default_alpha;
 	utils_truncate_number(&speed_filter, 0.02f, 0.50f);
 	UTILS_LP_FAST(motor->m_speed_d_filter, erpm_raw, speed_filter);
@@ -462,7 +462,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	}
 
 	/* Proportional + Damping controller with integral action */
-	float default_kp = (gear_ratio_speed <= 1.05f) ? 0.00080f : 0.0015f;
+	float default_kp = (gear_ratio_speed <= 1.05f) ? 0.00016f : 0.0015f;
 	float speed_kp = (conf_now->s_pid_kp > 0.00001f) ? conf_now->s_pid_kp : default_kp;
 	float p_term = speed_kp * error_erpm;
 
@@ -477,18 +477,18 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 		? (0.035f * tanhf(target_mech_rpm / 10.0f))
 		: (0.12f * tanhf(target_mech_rpm / 15.0f));
 
-	/* Bidirectional speed current limits */
-	float iq_limit = conf_now->l_current_max;
+	/* Bidirectional speed current limits: strictly bounded for bare low-inertia motor */
+	float iq_limit = (gear_ratio_speed <= 1.05f) ? 0.80f : conf_now->l_current_max;
 	if (iq_limit < 0.2f) iq_limit = 0.2f;
 	float iq_min = -iq_limit;
 	float iq_max = iq_limit;
 
-	/* Speed Integral action with anti-windup: allow up to 75% of l_current_max for load-carrying stiffness */
-	float default_ki = (gear_ratio_speed <= 1.05f) ? 0.00120f : 0.0015f;
+	/* Speed Integral action with anti-windup: bounded to 0.35A for bare motor */
+	float default_ki = (gear_ratio_speed <= 1.05f) ? 0.00080f : 0.0015f;
 	float speed_ki = (conf_now->s_pid_ki > 0.00001f) ? conf_now->s_pid_ki : default_ki;
-	float i_max = conf_now->l_current_max * 0.75f;
+	float i_max = (gear_ratio_speed <= 1.05f) ? 0.35f : (conf_now->l_current_max * 0.75f);
 	if (i_max > 3.00f) i_max = 3.00f;
-	if (i_max < 0.50f) i_max = 0.50f;
+	if (i_max < 0.20f) i_max = 0.20f;
 	if (speed_ki > 0.0f) {
 		motor->m_speed_i_term += speed_ki * error_erpm * dt;
 		utils_truncate_number_abs(&motor->m_speed_i_term, i_max);
