@@ -105,6 +105,9 @@ void Run_EncoderCalibration(void);
 void Run_EncoderAlignment(void);
 extern volatile int run_calibration;
 extern volatile int run_alignment;
+extern ADC_HandleTypeDef hadc1;
+extern ADC_HandleTypeDef hadc2;
+uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
