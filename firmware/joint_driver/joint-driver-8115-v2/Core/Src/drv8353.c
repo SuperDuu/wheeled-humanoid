@@ -26,24 +26,29 @@ static inline HAL_StatusTypeDef DRV8353_FastSpiTransfer16(DRV8353_t *drv, uint16
     }
 
     while (spi->SR & SPI_SR_RXNE) {
-        (void)spi->DR;
+        (void)*((__IO uint16_t *)&spi->DR);
     }
     if (spi->SR & SPI_SR_OVR) {
-        (void)spi->DR;
+        (void)*((__IO uint16_t *)&spi->DR);
         (void)spi->SR;
     }
 
-    uint32_t to = 4000;
+    uint32_t to = 8000;
     while (!(spi->SR & SPI_SR_TXE) && --to);
     if (to == 0) return HAL_ERROR;
 
-    spi->DR = (uint32_t)tx_val;
+    *((__IO uint16_t *)&spi->DR) = tx_val;
 
-    to = 4000;
+    to = 8000;
     while (!(spi->SR & SPI_SR_RXNE) && --to);
     if (to == 0) return HAL_ERROR;
 
-    *rx_val = (uint16_t)(spi->DR & 0xFFFFU);
+    *rx_val = *((__IO uint16_t *)&spi->DR);
+
+    /* Wait for transmission complete (BSY cleared) */
+    to = 8000;
+    while ((spi->SR & SPI_SR_BSY) && --to);
+
     return HAL_OK;
 }
 
@@ -52,12 +57,13 @@ static uint16_t DRV8353_HardwareSPI_Transfer(DRV8353_t *drv, uint16_t txData)
     uint16_t rxData = 0;
 
     HAL_GPIO_WritePin(drv->cs_port, drv->cs_pin, GPIO_PIN_RESET);
-    for (volatile int i = 0; i < 6; i++) { __NOP(); } // CS setup time > 50ns
+    for (volatile int i = 0; i < 20; i++) { __NOP(); } // CS setup time > 50ns
 
     DRV8353_FastSpiTransfer16(drv, txData, &rxData);
 
-    for (volatile int i = 0; i < 3; i++) { __NOP(); } // CS hold time > 50ns
+    for (volatile int i = 0; i < 20; i++) { __NOP(); } // CS hold time > 50ns
     HAL_GPIO_WritePin(drv->cs_port, drv->cs_pin, GPIO_PIN_SET);
+    for (volatile int i = 0; i < 150; i++) { __NOP(); } // CS minimum high time > 400ns between frames
 
     return rxData;
 }
@@ -145,7 +151,19 @@ HAL_StatusTypeDef DRV8353_SetCSAGain(DRV8353_t *drv, DRV8353_CSA_Gain_t gain)
 {
     uint16_t regVal = 0;
     HAL_StatusTypeDef status = DRV8353_ReadRegister(drv, DRV8353_REG_CSA_CONTROL, &regVal);
-    if (status != HAL_OK) return status;
+    if (status != HAL_OK || regVal == 0x0000 || regVal == 0x07FF) {
+        /* Default known-good CSA_CONTROL (0x0283):
+         * Bit 9: VREF_DIV = 1 (Bidirectional mode, VREF / 2 = 1.65V mid-rail bias)
+         * Bit 8: LS_REF = 0 (SPx referenced to SNx)
+         * Bits [7:6]: CSA_GAIN (default 20V/V = 0x02)
+         * Bits [1:0]: SEN_LVL = 1.0V OCP level (0x03) */
+        regVal = 0x0203;
+    }
+
+    /* Force Bit 9 (VREF_DIV = 1) for bidirectional FOC current sensing (1.65V mid-rail bias) */
+    regVal |= (1 << 9);
+    /* Force OCP level to 1.0V (Bits [1:0] = 0x03) */
+    regVal |= 0x03;
 
     // Clear GAIN bits [7:6] and set new gain
     regVal &= ~(0x03 << 6);
