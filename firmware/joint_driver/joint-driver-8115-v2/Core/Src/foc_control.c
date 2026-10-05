@@ -102,10 +102,12 @@ bool FOC_Control_CheckSafety(FOC_Controller_t *foc, float current_a, float curre
         foc->fault |= MC_FAULT_UNDER_VOLTAGE;
     }
 
-    // 6. MOSFET Overtemperature Check (85C max)
+    // 6. MOSFET Overtemperature Check (Bypassed as requested by operator since temp sensor is unmounted)
+    /*
     if (temp_fet > foc->conf.l_temp_fet_start) {
         foc->fault |= MC_FAULT_OVER_TEMP_MOS;
     }
+    */
 
     // If any fault occurred, immediately trip motor off and zero duty cycles
     if (foc->fault != MC_FAULT_NONE) {
@@ -342,15 +344,18 @@ void FOC_Control_Current_ISR(FOC_Controller_t *foc, float current_a, float curre
         float Ierr_d = id_target - state_m->id;
         float Ierr_q = state_m->iq_target - state_m->iq;
 
-        float kp = (conf_now->gear_ratio <= 1.05f && conf_now->foc_current_kp > 0.70f) ? 0.25f : conf_now->foc_current_kp;
-        float ki = (conf_now->gear_ratio <= 1.05f && conf_now->foc_current_ki > 15000.0f) ? 4500.0f : conf_now->foc_current_ki;
+        float kp = (conf_now->gear_ratio <= 1.05f) ? 0.15f : conf_now->foc_current_kp;
+        float ki = (conf_now->gear_ratio <= 1.05f) ? 1800.0f : conf_now->foc_current_ki;
 
-        // Decoupling Feedforward terms (-w_e*L*Iq on d-axis, +w_e*L*Id + w_e*lambda on q-axis)
-        // Use filtered d-q currents for cross-coupling feedforward to prevent
-        // noise amplification from offset-induced oscillations in raw Id/Iq.
-        float lambda = (conf_now->foc_motor_flux_linkage > 0.005f) ? conf_now->foc_motor_flux_linkage : 0.0300f;
-        float vq_ff = motor->m_speed_est_fast * lambda + motor->m_speed_est_fast * conf_now->foc_motor_l * state_m->id_filter;
-        float vd_ff = -motor->m_speed_est_fast * conf_now->foc_motor_l * state_m->iq_filter;
+        // Decoupling Feedforward terms: enabled only for geared transmission mode
+        // For bare direct-drive motor, closed-loop PI alone controls Vd/Vq with zero feedforward runaway
+        float vq_ff = 0.0f;
+        float vd_ff = 0.0f;
+        if (conf_now->gear_ratio > 1.05f && conf_now->foc_cc_decoupling != FOC_CC_DECOUPLING_DISABLED) {
+            float lambda = (conf_now->foc_motor_flux_linkage > 0.005f) ? conf_now->foc_motor_flux_linkage : 0.0300f;
+            vq_ff = motor->m_speed_est_fast * lambda + motor->m_speed_est_fast * conf_now->foc_motor_l * state_m->id_filter;
+            vd_ff = -motor->m_speed_est_fast * conf_now->foc_motor_l * state_m->iq_filter;
+        }
 
         state_m->vd = kp * Ierr_d + state_m->vd_int + vd_ff;
         state_m->vq = kp * Ierr_q + state_m->vq_int + vq_ff;
