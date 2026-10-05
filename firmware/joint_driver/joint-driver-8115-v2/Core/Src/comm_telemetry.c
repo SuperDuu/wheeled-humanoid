@@ -140,9 +140,10 @@ bool Comm_Telemetry_Send(FOC_Controller_t *foc)
 
     // 5. Speeds (Mechanical RPM)
     float pole_pairs = (conf != NULL && conf->foc_motor_pole_pairs > 0) ? (float)conf->foc_motor_pole_pairs : 21.0f;
+    float raw_mech_rpm = (float)conf->encoder_direction * foc->encoder.velocity_rpm;
     float mech_rpm = (motor->m_state == MC_STATE_RUNNING && motor->m_control_mode == CONTROL_MODE_SPEED)
                      ? (motor->m_speed_d_filter / pole_pairs)
-                     : foc->encoder.velocity_rpm;
+                     : raw_mech_rpm;
     if (motor->m_state != MC_STATE_RUNNING) {
         mech_rpm = 0.0f;
     }
@@ -323,6 +324,28 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
                  (int)g_dbg_align.torque_score_pos90,
                  (int)g_dbg_align.torque_score_final);
         CDC_Transmit_FS((uint8_t*)resp_msg, strlen(resp_msg));
+    }
+    else if (strncmp(cmd, "DRV_TEST", 8) == 0 || strncmp(cmd, "ADC_TEST", 8) == 0) {
+        static char resp[384];
+        uint16_t r_pa7 = ADC_PollSingleChannel(&hadc2, ADC_CHANNEL_4);  /* PA7 / SOB */
+        uint16_t r_pc1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_7);  /* PC1 / SOC */
+        uint16_t r_pb1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_12); /* PB1 / SOA */
+        uint16_t r_vbus = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_8); /* PC2 / VBUS */
+
+        uint16_t drv_regs[7] = {0};
+        for (uint8_t i = 0; i <= 6; i++) {
+            DRV8353_ReadRegister(&foc->drv8353, i, &drv_regs[i]);
+        }
+
+        snprintf(resp, sizeof(resp),
+                 "ADC_RAW: PA7(SOB)=%u PC1(SOC)=%u PB1(SOA)=%u VBUS=%u\r\n"
+                 "ADC_JDR: JDR1_ADC1=%lu JDR1_ADC2=%lu OFF_A=%.1f OFF_B=%.1f SWAP=%d\r\n"
+                 "DRV_REGS: [0]=0x%03X [1]=0x%03X [2]=0x%03X [3]=0x%03X [4]=0x%03X [5]=0x%03X [6]=0x%03X\r\n",
+                 r_pa7, r_pc1, r_pb1, r_vbus,
+                 (unsigned long)hadc1.Instance->JDR1, (unsigned long)hadc2.Instance->JDR1,
+                 foc->offset_ia, foc->offset_ib, (int)foc->phase_swap_bc,
+                 drv_regs[0], drv_regs[1], drv_regs[2], drv_regs[3], drv_regs[4], drv_regs[5], drv_regs[6]);
+        CDC_Transmit_FS((uint8_t*)resp, strlen(resp));
     }
     else if (strcmp(cmd, "ALIGN") == 0 || strncmp(cmd, "ALIGN ", 6) == 0) {
         extern volatile int run_alignment;
@@ -651,8 +674,6 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         } else if (strcmp(cmd, "BARE") == 0) {
             foc->conf.gear_ratio = 1.0f;
             if (motor->m_conf != NULL) motor->m_conf->gear_ratio = 1.0f;
-            foc->conf.encoder_direction = 1;
-            if (motor->m_conf != NULL) motor->m_conf->encoder_direction = 1;
             foc->conf.foc_motor_flux_linkage = 0.0280f;
             if (motor->m_conf != NULL) motor->m_conf->foc_motor_flux_linkage = 0.0280f;
             foc->conf.foc_current_kp = 0.25f;
