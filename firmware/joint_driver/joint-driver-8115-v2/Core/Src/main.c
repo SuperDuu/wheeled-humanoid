@@ -233,7 +233,7 @@ static void MX_I2C3_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_ADC2_Init(void);
 /* USER CODE BEGIN PFP */
-static uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel);
+uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel);
 void ADC_ReadAllChannels(void);
 void DRV8353_ReadStatus(void);
 void Run_MotorDirectionTest(void);
@@ -416,15 +416,6 @@ void Run_EncoderAlignment(void)
    * static relation zero = pole_pairs * encoder - field_angle instead. */
   const float vd_align = (g_foc_controller.conf.gear_ratio <= 1.05f) ? 2.5f : 8.0f;
   const float sample_dt = 0.005f;
-  if (g_foc_controller.conf.gear_ratio <= 1.05f) {
-    /* For bare direct-drive motor GB8115, physical rotation has encoder_direction = 1 */
-    g_foc_controller.conf.encoder_direction = 1;
-    if (g_foc_controller.motor.m_conf != NULL) {
-      g_foc_controller.motor.m_conf->encoder_direction = 1;
-    }
-  }
-  float encoder_scale = (float)(g_foc_controller.conf.encoder_direction *
-                                g_foc_controller.conf.foc_motor_pole_pairs);
   int pole_pairs = g_foc_controller.conf.foc_motor_pole_pairs;
   if (pole_pairs < 1) pole_pairs = 21;
   const int points_per_elec_rev = 8;
@@ -446,6 +437,42 @@ void Run_EncoderAlignment(void)
     HAL_Delay(5);
     AS5048A_Sample(&g_foc_controller.encoder, sample_dt);
   }
+
+  /* Auto-detect physical encoder direction by probing 1 electrical revolution (17.1 deg mech) */
+  int32_t dir_accum = 0;
+  int32_t probe_last_cnt = g_foc_controller.encoder.count_buff[0];
+  for (int i = 1; i <= 40; i++) {
+    if (run_alignment != 1 || g_foc_controller.fault != MC_FAULT_NONE)
+      goto alignment_abort;
+    float probe_theta = (2.0f * (float)M_PI) * ((float)i / 40.0f);
+    Apply_SvmVector(vd_align, probe_theta, vbus, period);
+    HAL_Delay(5);
+    AS5048A_Sample(&g_foc_controller.encoder, sample_dt);
+    int32_t cur = g_foc_controller.encoder.count_buff[0];
+    int32_t dc = cur - probe_last_cnt;
+    if (dc > (AS5048A_CPR / 2)) dc -= AS5048A_CPR;
+    if (dc < -(AS5048A_CPR / 2)) dc += AS5048A_CPR;
+    dir_accum += dc;
+    probe_last_cnt = cur;
+    Comm_Telemetry_Process(&g_foc_controller);
+  }
+  /* Ramp smoothly back to theta = 0 */
+  for (int i = 40; i >= 0; i--) {
+    if (run_alignment != 1 || g_foc_controller.fault != MC_FAULT_NONE)
+      goto alignment_abort;
+    float probe_theta = (2.0f * (float)M_PI) * ((float)i / 40.0f);
+    Apply_SvmVector(vd_align, probe_theta, vbus, period);
+    HAL_Delay(5);
+    AS5048A_Sample(&g_foc_controller.encoder, sample_dt);
+    Comm_Telemetry_Process(&g_foc_controller);
+  }
+
+  int8_t detected_dir = (dir_accum >= 0) ? 1 : -1;
+  g_foc_controller.conf.encoder_direction = detected_dir;
+  if (g_foc_controller.motor.m_conf != NULL) {
+    g_foc_controller.motor.m_conf->encoder_direction = detected_dir;
+  }
+  float encoder_scale = (float)(detected_dir * pole_pairs);
 
 
   float theta = 0.0f;
@@ -915,27 +942,21 @@ calibration_abort:
  * @param  channel: Kênh ADC, ví dụ ADC_CHANNEL_8
  * @retval Giá trị raw 12-bit (0..4095)
  */
-static uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel)
+uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel)
 {
   ADC_TypeDef *ADCx = hadc->Instance;
-
-  /* KHÔNG dùng HAL_ADC_ConfigChannel() vì nó gọi HAL_ADC_Disable() bên trong,
-   * sẽ giết chết Injected Conversions đang chạy 20kHz từ TIM1 TRGO.
-   *
-   * Thay vào đó: ghi trực tiếp vào SQR1 để chọn kênh regular,
-   * tạm tắt External Trigger (EXTEN=0) để software start hoạt động,
-   * rồi trigger ADSTART và đợi EOC. */
 
   /* Chờ nếu có regular conversion đang chạy (bounded) */
   uint32_t timeout = 5000;
   while ((ADCx->CR & ADC_CR_ADSTART) && --timeout);
   if (timeout == 0) return 0;
 
-  /* Lưu CFGR gốc và tạm tắt external trigger cho regular conversion */
-  uint32_t cfgr_backup = ADCx->CFGR;
-  ADCx->CFGR = (cfgr_backup & ~ADC_CFGR_EXTEN);  /* EXTEN = 00 = Software start */
+  /* TUYỆT ĐỐI KHÔNG ghi vào CFGR khi ADC đang chạy (JADSTART=1).
+   * Theo STM32G4 RM0440 Section 21.4.15, ghi CFGR khi có conversion đang diễn ra
+   * là bất hợp pháp và sẽ làm đóng băng chuỗi lấy mẫu Injected 10kHz.
+   * ADC1 Regular đã được init sẵn là SOFTWARE_START (EXTEN=00). */
 
-  /* Clear any pending EOC/OVR flags */
+  /* Clear any pending EOC/EOS/OVR flags */
   ADCx->ISR = ADC_ISR_EOC | ADC_ISR_EOS | ADC_ISR_OVR;
 
   /* Write channel to SQR1: L[3:0]=0 (1 conversion), SQ1[4:0]=channel number */
@@ -951,9 +972,6 @@ static uint16_t ADC_PollSingleChannel(ADC_HandleTypeDef *hadc, uint32_t channel)
 
   /* Read result */
   uint16_t raw = (uint16_t)(ADCx->DR & 0x0FFF);
-
-  /* Khôi phục CFGR gốc (external trigger cho regular conversion) */
-  ADCx->CFGR = cfgr_backup;
 
   return raw;
 }
@@ -1108,8 +1126,13 @@ int main(void)
   if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4) != HAL_OK) {
     Error_Handler();
   }
-  HAL_ADCEx_InjectedStart_IT(&hadc2);  // Slave ADC2 start first
-  HAL_ADCEx_InjectedStart_IT(&hadc1);  // Master ADC1 start (triggers both)
+  /* Slave ADC2 starts without IT (master ADC1 triggers both and handles ISR) */
+  if (HAL_ADCEx_InjectedStart(&hadc2) != HAL_OK) {
+    Error_Handler();
+  }
+  if (HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK) {  // Master ADC1 start (triggers both)
+    Error_Handler();
+  }
 
   /* 6. Wait for ADC zero-current offset calibration to truly complete.
    * Calibration timeline at 10 kHz: 10000 ISR warmup + 2048 samples = ~1.205 s.
@@ -1129,9 +1152,8 @@ int main(void)
       HAL_Delay(10); /* Buffer thêm 10ms sau khi offset xong */
   }
 
-  /* 7. Đọc VBUS thực và cập nhật g_adc_readings sau khi offset calibration hoàn tất
-   * AN TOÀN gọi từ main loop: ADC1 Regular = SOFTWARE_START (Fix 1) -> không xung đột T1_TRGO */
-  ADC_ReadAllChannels();
+  /* 7. VBUS is updated by the slow loop at 2Hz; skip regular ADC polling at startup to prevent ADC race conditions */
+  // ADC_ReadAllChannels();
 
   /* 8. Set initial target joint position */
   motor_set_position(0.0f);
@@ -1474,13 +1496,19 @@ static void MX_ADC2_Init(void)
   sConfigInjected.InjectedDiscontinuousConvMode = DISABLE;
   sConfigInjected.AutoInjectedConv = DISABLE;
   sConfigInjected.QueueInjectedContext = DISABLE;
+  sConfigInjected.ExternalTrigInjecConv = ADC_EXTERNALTRIGINJEC_T1_CC4;
+  sConfigInjected.ExternalTrigInjecConvEdge = ADC_EXTERNALTRIGINJECCONV_EDGE_RISING;
   sConfigInjected.InjecOversamplingMode = DISABLE;
   if (HAL_ADCEx_InjectedConfigChannel(&hadc2, &sConfigInjected) != HAL_OK)
   {
     Error_Handler();
   }
   /* USER CODE BEGIN ADC2_Init 2 */
-
+  /* Set JQDIS in ADC2->CFGR so HAL_ADCEx_InjectedStart succeeds */
+  if (HAL_ADCEx_DisableInjectedQueue(&hadc2) != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE END ADC2_Init 2 */
 
 }
@@ -1695,7 +1723,7 @@ static void MX_SPI1_Init(void)
   hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi1.Init.CLKPhase = SPI_PHASE_2EDGE;
   hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;
+  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_128;
   hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
