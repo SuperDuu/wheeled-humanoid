@@ -31,15 +31,15 @@ void vesc_conf_set_defaults(mc_configuration *conf)
     conf->foc_motor_flux_linkage = 0.0300f;// Flux linkage 30.0 mWb (from direct identification)
     conf->foc_motor_ld_lq_diff = 0.0f;     // Surface PMSM (non-salient)
 
-    // 1:17 Cycloid Gearbox Mode
-    conf->gear_ratio = 17.0f;              // 1:17 Cycloidal Gearbox Reduction Ratio
-    conf->encoder_direction = 1;           // Standard forward electrical angle rotation
+    // GB8115-4 Direct Drive Mode (36V, 340 RPM rated)
+    conf->gear_ratio = 1.0f;               // 1:1 Direct Drive Motor Ratio
+    conf->encoder_direction = -1;          // Inverted physical encoder direction (GB8115-4 AS5048A)
     conf->joint_pos_min = -1000000.0f;     // Unlimited continuous rotation
     conf->joint_pos_max =  1000000.0f;     // Unlimited continuous rotation
 
-    // Current Controller (PI D/Q) - 20kHz Inner Loop with Pole-Zero Cancellation (Ki/Kp = R/L = 22630 rad/s)
-    conf->foc_current_kp = 0.80f;          // Bandwidth ~1270 Hz
-    conf->foc_current_ki = 18100.0f;       // Instant current tracking (~0.18ms settling time)
+    // Current Controller (PI D/Q) - 20kHz Inner Loop (Tuned for smooth bare motor operation)
+    conf->foc_current_kp = 0.25f;          // Stable, quiet bare-rotor response
+    conf->foc_current_ki = 4500.0f;        // Smooth current tracking
     conf->foc_current_filter_const = 0.18f;
     conf->foc_cc_decoupling = FOC_CC_DECOUPLING_BEMF; // Bù khử ghép chéo d-q
 
