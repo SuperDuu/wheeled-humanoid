@@ -595,9 +595,10 @@ static void test_r4_multiturn_unwrapping_positive(void) {
 
     /* Spin forward 3 full revolutions */
     float angle = 0.0f;
-    for (int step = 0; step <= 3010; step++) {
+    for (int step = 0; step <= 3001; step++) {
         angle = (float)step * (3.0f * TWO_PI) / 3000.0f;
         float single_angle = fmodf(angle, TWO_PI);
+        if (single_angle >= TWO_PI) single_angle -= TWO_PI;
         foc_update_cycloidal_joint_angle(&motor, single_angle);
     }
 

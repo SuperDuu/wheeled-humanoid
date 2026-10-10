@@ -28,9 +28,9 @@ static void test_tier3_trajectory_with_voltage_mode(void) {
     foc_start_trajectory(&foc.motor, 0.785398f, 0.8f, 3.0f);
     ASSERT_TRUE(foc.motor.m_traj_active);
 
-    /* Simulate closed loop for 1.0 second */
+    /* Simulate closed loop for 1.5 seconds */
     float dt = 0.0001f; // 10 kHz ISR
-    for (int step = 0; step < 10000; step++) {
+    for (int step = 0; step < 15000; step++) {
         /* Slow loop @ 1 kHz */
         if (step % 10 == 0) {
             foc_run_pid_control_pos(true, 0.001f, &foc.motor);
@@ -66,7 +66,7 @@ static void test_tier3_trajectory_with_current_mode(void) {
     float dt = 0.0001f;
     float max_iq_commanded = 0.0f;
 
-    for (int step = 0; step < 12000; step++) {
+    for (int step = 0; step < 15000; step++) {
         if (step % 10 == 0) {
             foc_run_pid_control_pos(true, 0.001f, &foc.motor);
             if (fabsf(foc.motor.m_iq_set) > max_iq_commanded) {

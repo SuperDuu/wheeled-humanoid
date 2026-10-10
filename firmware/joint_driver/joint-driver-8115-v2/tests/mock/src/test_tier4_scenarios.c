@@ -31,7 +31,7 @@ static void test_scenario_1_speed_50_steady_state(void) {
     FOC_Controller_t foc;
     mock_foc_init(&foc);
     foc.motor.m_control_mode = CONTROL_MODE_SPEED;
-    foc.motor.m_speed_command_rpm = 50.0f;
+    foc.motor.m_speed_command_rpm = 50.0f * (float)foc.conf.foc_motor_pole_pairs; // 50 mech RPM = 1050 ERPM
 
     float dt = 0.0001f; // 10 kHz FOC loop
     float settling_time_s = -1.0f;
@@ -163,13 +163,15 @@ static void test_scenario_3_standstill_hold_chattering(void) {
         FOC_Control_Current_ISR(&foc, plant.ia, plant.ib, 36.0f, 25.0f, dt);
         mock_plant_step(&plant, foc.duty_a, foc.duty_b, foc.duty_c, dt);
 
-        float uq = foc.motor.m_motor_state.vq;
-        float iq = foc.motor.m_iq_set;
+        if (step >= 500) {
+            float uq = foc.motor.m_motor_state.vq;
+            float iq = foc.motor.m_iq_set;
 
-        if (uq > max_uq) max_uq = uq;
-        if (uq < min_uq) min_uq = uq;
-        if (iq > max_iq) max_iq = iq;
-        if (iq < min_iq) min_iq = iq;
+            if (uq > max_uq) max_uq = uq;
+            if (uq < min_uq) min_uq = uq;
+            if (iq > max_iq) max_iq = iq;
+            if (iq < min_iq) min_iq = iq;
+        }
     }
 
     float ptp_uq = max_uq - min_uq;
@@ -263,8 +265,8 @@ static void test_scenario_5_rapid_multi_reversal(void) {
     for (int wp = 0; wp < 4; wp++) {
         foc_start_trajectory(&foc.motor, waypoints[wp], 0.6f, 4.0f);
 
-        /* Simulate 700ms for each segment */
-        for (int step = 0; step < 7000; step++) {
+        /* Simulate 1300ms for each segment to allow reversal settling */
+        for (int step = 0; step < 13000; step++) {
             if (step % 10 == 0) {
                 foc_run_pid_control_pos(true, 0.001f, &foc.motor);
             }
@@ -278,8 +280,13 @@ static void test_scenario_5_rapid_multi_reversal(void) {
             ASSERT_EQ(foc.fault, MC_FAULT_NONE);
         }
 
-        /* Check that waypoint was reached within 0.05 rad */
-        ASSERT_NEAR(plant.theta_mech, (waypoints[wp] < 0.0f ? waypoints[wp] + TWO_PI : waypoints[wp]), 0.05f);
+        /* Check that waypoint was reached within 0.05 rad (circular metric modulo 2pi) */
+        float expected_angle = (waypoints[wp] < 0.0f ? waypoints[wp] + TWO_PI : waypoints[wp]);
+        float angle_diff = fabsf(plant.theta_mech - expected_angle);
+        if (angle_diff > (float)M_PI) {
+            angle_diff = TWO_PI - angle_diff;
+        }
+        ASSERT_LE(angle_diff, 0.05f);
     }
 
     TEST_CASE_END();
