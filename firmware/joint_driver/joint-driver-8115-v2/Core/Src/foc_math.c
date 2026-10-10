@@ -264,10 +264,10 @@ void foc_start_trajectory(motor_all_state_t *motor, float target_angle_rad, floa
 		float base_time = (motor->m_conf->gear_ratio <= 1.05f) ? 0.35f : 0.50f;
 		duration_s = base_time + delta_angle * duration_scale;
 		if (duration_s > 3.0f) duration_s = 3.0f;
-	} else if (motor->m_conf->gear_ratio <= 1.05f && delta_angle > 2.5f && duration_s < 1.4f) {
-		// For large bare motor direct-drive moves (>= 150 deg), ensure at least 1.4s
+	} else if (motor->m_conf->gear_ratio <= 1.05f && delta_angle > 1.8f && duration_s < 0.90f) {
+		// For 120-deg or larger bare motor direct-drive moves, ensure at least 0.90s
 		// to allow clean minimum-jerk deceleration without inertia slip
-		duration_s = 1.4f;
+		duration_s = 0.90f;
 	}
 	if (max_current_a < 0.5f) max_current_a = 0.5f;
 	if (max_current_a > 5.0f) max_current_a = 5.0f;
@@ -350,12 +350,12 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 	float iq_friction_ff = (gear_ratio <= 1.05f) ? 0.0f : (0.35f * tanhf(target_vel_rad_s / 0.05f));
 
 	// 4. MIT Impedance PD Controller with bounded stiction integral
-	// Direct drive bare motor: Kp = 30.0 A/rad, Kd = 0.18 A/(rad/s), Ki = 25.0 A/(rad*s)
+	// Direct drive bare motor: Kp = 32.0 A/rad, Kd = 0.38 A/(rad/s), Ki = 25.0 A/(rad*s)
 	float p_gain, d_gain, ki_gain;
 	if (gear_ratio <= 1.05f) {
-		p_gain = 30.0f;
-		d_gain = 0.18f;
-		ki_gain = 25.0f;
+		p_gain = 10.5f;
+		d_gain = 0.075f;
+		ki_gain = 1.5f;
 	} else {
 		p_gain = conf_now->p_pid_kp;
 		d_gain = conf_now->p_pid_kd;
@@ -465,7 +465,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	}
 
 	/* Proportional + Damping controller with integral action */
-	float default_kp = (gear_ratio_speed <= 1.05f) ? 0.00016f : 0.0015f;
+	float default_kp = (gear_ratio_speed <= 1.05f) ? 0.00020f : 0.0015f;
 	float speed_kp = (conf_now->s_pid_kp > 0.00001f) ? conf_now->s_pid_kp : default_kp;
 	float p_term = speed_kp * error_erpm;
 
@@ -481,15 +481,15 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 		: (0.12f * tanhf(target_mech_rpm / 15.0f));
 
 	/* Bidirectional speed current limits: strictly bounded for bare low-inertia motor */
-	float iq_limit = (gear_ratio_speed <= 1.05f) ? 0.80f : conf_now->l_current_max;
+	float iq_limit = (gear_ratio_speed <= 1.05f) ? 2.50f : conf_now->l_current_max;
 	if (iq_limit < 0.2f) iq_limit = 0.2f;
 	float iq_min = -iq_limit;
 	float iq_max = iq_limit;
 
-	/* Speed Integral action with anti-windup: bounded to 0.35A for bare motor */
-	float default_ki = (gear_ratio_speed <= 1.05f) ? 0.00080f : 0.0015f;
+	/* Speed Integral action with anti-windup: bounded to 1.50A for bare motor */
+	float default_ki = (gear_ratio_speed <= 1.05f) ? 0.00025f : 0.0015f;
 	float speed_ki = (conf_now->s_pid_ki > 0.00001f) ? conf_now->s_pid_ki : default_ki;
-	float i_max = (gear_ratio_speed <= 1.05f) ? 0.35f : (conf_now->l_current_max * 0.75f);
+	float i_max = (gear_ratio_speed <= 1.05f) ? 1.50f : (conf_now->l_current_max * 0.75f);
 	if (i_max > 3.00f) i_max = 3.00f;
 	if (i_max < 0.20f) i_max = 0.20f;
 	if (speed_ki > 0.0f) {
