@@ -45,8 +45,8 @@ void vesc_conf_set_defaults(mc_configuration *conf)
 
     // Speed Controller (Feedforward + Damping + bounded Integral for zero steady-state error)
     // At 36V, 340 RPM = 7140 ERPM (119 Hz electrical fundamental)
-    conf->s_pid_kp = 0.00080f;            // Load stiffness (strong load-carrying torque against disturbances)
-    conf->s_pid_ki = 0.00120f;            // Bounded I-term (smooth integral load rejection)
+    conf->s_pid_kp = 0.00020f;            // Load stiffness (strong load-carrying torque against disturbances)
+    conf->s_pid_ki = 0.00025f;            // Bounded I-term (smooth integral load rejection)
     conf->s_pid_kd = 0.0f;                // Zero D-term
     conf->s_pid_kd_filter = 0.20f;        // ~32 Hz filter (eliminates phase lag)
     conf->s_pid_min_erpm = 10.0f;          // 10 ERPM deadband (~0.48 RPM motor)
