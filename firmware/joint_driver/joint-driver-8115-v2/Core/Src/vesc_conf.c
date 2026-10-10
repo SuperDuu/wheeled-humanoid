@@ -65,9 +65,9 @@ void vesc_conf_set_defaults(mc_configuration *conf)
     conf->foc_observer_type = FOC_OBSERVER_ORTEGA_ORIGINAL;
     // VESC Ortega scaling uses gamma * lambda^2 ~= 1000.
     conf->foc_observer_gain = 1.11e6f;
-    // PLL Speed Estimator (wn=84 rad/s ~13Hz BW, zeta=1.0 for silent velocity tracking)
-    conf->foc_pll_kp = 160.0f;             // K_pll_1 = 160.0
-    conf->foc_pll_ki = 7000.0f;            // K_pll_2 = 7000.0
+    // PLL Speed Estimator (wn=200 rad/s ~31.8Hz BW, zeta=1.0 for zero-lag critically damped tracking)
+    conf->foc_pll_kp = 400.0f;             // K_pll_1 = 2 * zeta * wn = 400.0
+    conf->foc_pll_ki = 40000.0f;           // K_pll_2 = wn^2 = 40000.0
     conf->foc_sl_erpm = 2000.0f;
 
     // Field Weakening (Active near voltage boundary to ensure 100% stability at 340 RPM under load)
