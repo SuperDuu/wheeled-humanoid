@@ -213,14 +213,20 @@ void FOC_Control_Current_ISR(FOC_Controller_t *foc, float current_a, float curre
 
     foc_update_cycloidal_joint_angle(motor, foc->encoder.angle_singleturn);
 
+    // 1a. 2nd-Order Phase-Locked Loop (PLL) State Observer for Velocity & Angle Tracking
+    foc_pll_run(foc->encoder.angle_singleturn, dt_fast, &motor->m_pll_phase,
+                &motor->m_pll_speed, conf_now);
+
     // 1b. Tính Góc Điện theo Chuẩn VESC [-PI, +PI] (21 cặp cực)
     float elec_raw = (float)(conf_now->encoder_direction * conf_now->foc_motor_pole_pairs) * foc->encoder.angle_singleturn;
     float encoder_elec_angle = elec_raw - foc->zero_electric_angle;
     utils_norm_angle_rad(&encoder_elec_angle);
 
-    // Direct filtered velocity from 14-bit integer count differencing.
-    float omega_mech = foc->encoder.velocity_rad_s;
-    motor->m_speed_est_fast = (float)(conf_now->encoder_direction * 21) * omega_mech;
+    // Continuous, zero-phase-lag velocity from 2nd-order PLL observer
+    float omega_mech = (float)conf_now->encoder_direction * motor->m_pll_speed;
+    motor->m_speed_est_fast = (float)conf_now->foc_motor_pole_pairs * omega_mech;
+    foc->encoder.velocity_rad_s = motor->m_pll_speed;
+    foc->encoder.velocity_rpm = motor->m_pll_speed * (60.0f / (2.0f * (float)M_PI));
 
     float elec_angle = encoder_elec_angle;
     state_m->phase = elec_angle;
