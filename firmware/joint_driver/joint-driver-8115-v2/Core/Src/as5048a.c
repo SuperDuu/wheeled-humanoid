@@ -52,13 +52,14 @@ static inline HAL_StatusTypeDef AS5048A_FastSpiTransfer16(AS5048A_t *enc, uint16
     while (!(spi->SR & SPI_SR_TXE) && --to);
     if (to == 0) return HAL_ERROR;
 
-    spi->DR = (uint32_t)tx_val;
+    typedef __IO uint16_t __attribute__((__may_alias__)) io_uint16_alias_t;
+    *((io_uint16_alias_t *)&spi->DR) = tx_val;
 
     to = 4000;
     while (!(spi->SR & SPI_SR_RXNE) && --to);
     if (to == 0) return HAL_ERROR;
 
-    *rx_val = (uint16_t)(spi->DR & 0xFFFFU);
+    *rx_val = *((io_uint16_alias_t *)&spi->DR);
     return HAL_OK;
 }
 
@@ -68,9 +69,9 @@ HAL_StatusTypeDef AS5048A_ClearError(AS5048A_t *enc)
     uint16_t command = AS5048A_CalculateEvenParity((1 << 14) | AS5048A_CMD_CLEAR_ERROR);
     uint16_t response = 0;
     HAL_GPIO_WritePin(enc->cs_port, enc->cs_pin, GPIO_PIN_RESET);
-    for (volatile int i = 0; i < 6; i++) { __NOP(); }
+    for (volatile int i = 0; i < 60; i++) { __NOP(); } /* CS setup >= 350ns */
     HAL_StatusTypeDef status = AS5048A_FastSpiTransfer16(enc, command, &response);
-    for (volatile int i = 0; i < 3; i++) { __NOP(); }
+    for (volatile int i = 0; i < 20; i++) { __NOP(); } /* CS hold >= 50ns */
     HAL_GPIO_WritePin(enc->cs_port, enc->cs_pin, GPIO_PIN_SET);
     if (status != HAL_OK) {
         enc->hspi->State = HAL_SPI_STATE_READY;
@@ -256,12 +257,12 @@ HAL_StatusTypeDef AS5048A_ReadRawAngle(AS5048A_t *enc, uint16_t *raw_angle)
 
     // Assert CS (Active LOW)
     HAL_GPIO_WritePin(enc->cs_port, enc->cs_pin, GPIO_PIN_RESET);
-    for (volatile int i = 0; i < 6; i++) { __NOP(); } // CS setup time > 350ns
+    for (volatile int i = 0; i < 60; i++) { __NOP(); } // CS setup time >= 350ns
 
     // Perform 16-bit SPI transfer via fast register access (deterministic ~3.0µs, no HAL_GetTick dependency)
     HAL_StatusTypeDef status = AS5048A_FastSpiTransfer16(enc, command, &response);
 
-    for (volatile int i = 0; i < 3; i++) { __NOP(); } // CS hold time > 50ns
+    for (volatile int i = 0; i < 20; i++) { __NOP(); } // CS hold time >= 50ns
     // Deassert CS (HIGH)
     HAL_GPIO_WritePin(enc->cs_port, enc->cs_pin, GPIO_PIN_SET);
 
