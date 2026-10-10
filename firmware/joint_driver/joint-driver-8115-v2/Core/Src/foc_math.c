@@ -109,6 +109,11 @@ void foc_observer_update(float v_alpha, float v_beta, float i_alpha, float i_bet
   */
 void foc_pll_run(float phase, float dt, float *phase_var,
 					float *speed_var, mc_configuration *conf) {
+	if (!phase_var || !speed_var || !conf || !(dt > 0.0f)) {
+		return;
+	}
+
+	UTILS_NAN_ZERO(phase);
 	UTILS_NAN_ZERO(*phase_var);
 	float delta_theta = phase - *phase_var;
 	utils_norm_angle_rad(&delta_theta);
@@ -116,6 +121,7 @@ void foc_pll_run(float phase, float dt, float *phase_var,
 	*phase_var += (*speed_var + conf->foc_pll_kp * delta_theta) * dt;
 	utils_norm_angle_rad((float*)phase_var);
 	*speed_var += conf->foc_pll_ki * delta_theta * dt;
+	utils_truncate_number_abs(speed_var, 10000.0f);
 }
 
 /**
@@ -338,9 +344,6 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 
 	// 2. Velocity Tracking & Damping (MIT Mini Cheetah Impedance Model)
 	float actual_joint_vel = (motor->m_speed_est_fast / pole_pairs) / gear_ratio; // Output rad/s
-	if (gear_ratio <= 1.05f && fabsf(target_vel_rad_s) < 0.001f && fabsf(actual_joint_vel) < 0.15f) {
-		actual_joint_vel = 0.0f;
-	}
 	float vel_error = target_vel_rad_s - actual_joint_vel;
 
 	// 3. Friction Feedforward (Zero for direct drive bare motor, 0.35A for cycloid gearbox)
