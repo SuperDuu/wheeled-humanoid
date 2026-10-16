@@ -26,6 +26,11 @@ try:
     cmd("STOP")
     time.sleep(0.5)
 
+    print("Configuring GEAR 17.0 and DIR -1...")
+    cmd("DIR -1")
+    cmd("GEAR 17.0")
+    time.sleep(0.5)
+
     print("Starting recording and sending ALIGN...")
     start_record()
     res = cmd("ALIGN")
