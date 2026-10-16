@@ -1148,9 +1148,16 @@ const App = {
     this.markModeActive(mode);
 
     let targetVal = 0;
-    const speedSlider = document.getElementById('slider-speed') || document.getElementById('speed-slider');
-    if (speedSlider) {
-      targetVal = parseFloat(speedSlider.value) || 0;
+    if (mode === 1) { // Current (Iq)
+      targetVal = parseFloat(document.getElementById('input-iq')?.value || document.getElementById('slider-iq')?.value || 0);
+    } else if (mode === 3) { // Speed (RPM)
+      const speedSlider = document.getElementById('input-speed') || document.getElementById('slider-speed') || document.getElementById('speed-slider');
+      targetVal = parseFloat(speedSlider?.value || 0);
+    } else if (mode === 4) { // Position (deg)
+      const posInput = document.getElementById('input-pos') || document.getElementById('joint-angle-slider');
+      targetVal = parseFloat(posInput?.value || 0);
+    } else if (mode === 0 || mode === 2) {
+      targetVal = 0;
     }
     try {
       await fetch('/api/control', {
@@ -1158,7 +1165,7 @@ const App = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ control_mode: mode, target_value: targetVal })
       });
-      this.log(`Motor Mode changed to ${modeNames[mode] || mode}`, 'system');
+      this.log(`Motor Mode changed to ${modeNames[mode] || mode} (target: ${targetVal})`, 'system');
     } catch (e) {
       this.log(`Error setting mode: ${e.message}`, 'error');
     }

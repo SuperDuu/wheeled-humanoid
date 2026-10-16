@@ -281,9 +281,20 @@ class SerialManager:
                     if raw:
                         buffer.extend(raw)
 
-                # Search for packet magic 0xAA 0x55
+                # Search for packet magic 0xAA 0x55 or ASCII response lines
                 while len(buffer) >= 4:
                     if buffer[0] != MAGIC1 or buffer[1] != MAGIC2:
+                        if b'\n' in buffer:
+                            idx = buffer.index(b'\n')
+                            prefix = bytes(buffer[:idx])
+                            try:
+                                text = prefix.decode('latin1').strip()
+                                if text and any(k in text for k in ('ADC_', 'DRV_', 'ALIGN_', 'ERR', 'PASS', 'WARN', 'FAIL', 'GEAR', 'OFFSET', 'DIR', 'ENC2', 'STATUS', 'INFO')):
+                                    self.log_diagnostic(f"[STM32] {text}")
+                                    del buffer[:idx+1]
+                                    continue
+                            except Exception:
+                                pass
                         del buffer[0]
                         continue
 
@@ -311,16 +322,37 @@ class SerialManager:
             except Exception as e:
                 self.log_diagnostic(f"Serial read error: {e}")
                 with self.lock:
-                    self.running = False
-                    self.is_connected = False
-                    self.telemetry_hz = 0.0
                     if self.ser:
                         try:
                             self.ser.close()
                         except Exception:
                             pass
                         self.ser = None
-                break
+                    self.is_connected = False
+                    self.telemetry_hz = 0.0
+
+                # Auto-reconnect loop
+                reconnected = False
+                while self.running and not reconnected:
+                    time.sleep(0.5)
+                    try:
+                        new_ser = serial.Serial(
+                            port=self.port,
+                            baudrate=self.baudrate,
+                            timeout=0.1,
+                            write_timeout=0.2,
+                            exclusive=True
+                        )
+                        with self.lock:
+                            self.ser = new_ser
+                            self.is_connected = True
+                        self.log_diagnostic(f"Auto-reconnected to {self.port} @ {self.baudrate} baud.")
+                        buffer.clear()
+                        reconnected = True
+                    except Exception:
+                        pass
+                if not reconnected:
+                    break
 
     def _simulation_worker(self) -> None:
         """Generates realistic FOC 3-phase sinusoidal waveforms at 100Hz."""
