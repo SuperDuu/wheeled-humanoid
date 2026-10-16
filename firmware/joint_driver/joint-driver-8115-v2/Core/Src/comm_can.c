@@ -77,20 +77,33 @@ uint8_t comm_can_get_node_id(void)
     return g_node_id;
 }
 
+static bool s_can_active = false;
 static uint32_t s_can_watchdog_ms = 0;
+
+void comm_can_feed_watchdog(void)
+{
+    s_can_watchdog_ms = 0;
+}
+
+void comm_can_disable_watchdog(void)
+{
+    s_can_active = false;
+    s_can_watchdog_ms = 0;
+}
 
 /**
   * @brief  Periodic Watchdog Check (Called every 1ms from slow loop)
-  *         If no CAN packet arrives for > 100ms during RUNNING, trip motor off safely.
+  *         If no CAN packet arrives for > 100ms during CAN-driven RUNNING, trip motor off safely.
   */
 void comm_can_check_watchdog(uint32_t dt_ms)
 {
-    if (g_foc_controller.motor.m_state == MC_STATE_RUNNING) {
+    if (s_can_active && g_foc_controller.motor.m_state == MC_STATE_RUNNING) {
         s_can_watchdog_ms += dt_ms;
         if (s_can_watchdog_ms >= CAN_WATCHDOG_TIMEOUT_MS) {
             g_foc_controller.motor.m_state = MC_STATE_OFF;
             g_foc_controller.motor.m_iq_set = 0.0f;
             g_foc_controller.duty_a = g_foc_controller.duty_b = g_foc_controller.duty_c = 0.5f;
+            s_can_active = false;
         }
     } else {
         s_can_watchdog_ms = 0;
@@ -105,6 +118,7 @@ void comm_can_process_rx_frame(FDCAN_RxHeaderTypeDef *rx_header, uint8_t *rx_dat
     if (rx_header == NULL || rx_data == NULL) return;
 
     /* Reset Watchdog Timer upon receiving any valid frame addressed to this node */
+    s_can_active = true;
     s_can_watchdog_ms = 0;
 
     /* =========================================================================

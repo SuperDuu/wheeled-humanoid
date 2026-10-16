@@ -56,6 +56,8 @@ typedef enum {
 void comm_can_init(FDCAN_HandleTypeDef *hfdcan, uint8_t node_id);
 void comm_can_process_rx_frame(FDCAN_RxHeaderTypeDef *rx_header, uint8_t *rx_data);
 void comm_can_check_watchdog(uint32_t dt_ms);
+void comm_can_feed_watchdog(void);
+void comm_can_disable_watchdog(void);
 void comm_can_send_status1(void);
 void comm_can_send_status5(void);
 void comm_can_send_mit_reply(float p_actual, float v_actual, float t_actual);

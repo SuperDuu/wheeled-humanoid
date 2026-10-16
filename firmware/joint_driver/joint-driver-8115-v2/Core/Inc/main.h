@@ -80,6 +80,29 @@ typedef struct {
 
 extern volatile Align_Debug_t g_dbg_align;
 extern volatile ADC_Readings_t g_adc_readings;
+
+typedef struct {
+  uint16_t r_pa7;
+  uint16_t r_pc1;
+  uint16_t r_pb1;
+  uint16_t r_vbus;
+  uint16_t pu_pa7, pu_pc1, pu_pb1;
+  uint16_t pd_pa7, pd_pc1, pd_pb1;
+  uint16_t slp_pu_pa7, slp_pu_pc1, slp_pu_pb1;
+  uint16_t slp_pd_pa7, slp_pd_pc1, slp_pd_pb1;
+  uint16_t drv_regs[7];
+  uint16_t bb_regs[7];
+  uint8_t  idr_pu_pa7, idr_pu_pc1, idr_pu_pb1;
+  uint8_t  idr_pd_pa7, idr_pd_pc1, idr_pd_pb1;
+  uint8_t  idr_fault;
+  uint8_t  idr_sdo;
+  uint8_t  en_state;
+  uint8_t  cs_state;
+  uint32_t count;
+} DRV_Diag_t;
+
+extern volatile DRV_Diag_t g_drv_diag;
+void DRV_RunDiagnostics(void);
 /* USER CODE END ET */
 
 /* Exported constants --------------------------------------------------------*/
