@@ -337,7 +337,12 @@ void FOC_Control_Current_ISR(FOC_Controller_t *foc, float current_a, float curre
     } else {
         // Speed-loop stall boost runs in the filtered 1 kHz speed controller.
         // Do not re-trigger it here from raw per-ISR velocity samples.
-        state_m->iq_target = motor->m_iq_set;
+        if (motor->m_control_mode == CONTROL_MODE_CURRENT) {
+            float max_step = 15.0f * dt_fast; // 15 A/s slew rate (reaches 2A in ~133ms)
+            utils_step_towards((float*)&state_m->iq_target, motor->m_iq_set, max_step);
+        } else {
+            state_m->iq_target = motor->m_iq_set;
+        }
         if (foc->anticog_enabled) {
             float iq_harm = foc->anticog_amp_6th * sinf(6.0f * elec_angle + foc->anticog_phase_6th)
                           + foc->anticog_amp_12th * sinf(12.0f * elec_angle + foc->anticog_phase_12th);
