@@ -16,6 +16,7 @@
 #include "as5600.h"
 #endif
 #include "encoder_cal_store.h"
+#include "comm_can.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,8 +244,125 @@ static void StartClosedLoopSpeed(FOC_Controller_t *foc, float mech_rpm)
         motor->m_state = MC_STATE_RUNNING;
         run_foc_mode = 3;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
+}
+
+volatile DRV_Diag_t g_drv_diag;
+
+void DRV_RunDiagnostics(void)
+{
+    extern FOC_Controller_t g_foc_controller;
+    FOC_Controller_t *foc = &g_foc_controller;
+
+    g_drv_diag.r_pa7 = ADC_PollSingleChannel(&hadc2, ADC_CHANNEL_4);  /* PA7 / SOB */
+    g_drv_diag.r_pc1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_7);  /* PC1 / SOC */
+    g_drv_diag.r_pb1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_12); /* PB1 / SOA */
+    g_drv_diag.r_vbus = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_8); /* PC2 / VBUS */
+
+    /* Save original MODER */
+    uint32_t orig_moder_a = GPIOA->MODER;
+    uint32_t orig_moder_b = GPIOB->MODER;
+    uint32_t orig_moder_c = GPIOC->MODER;
+
+    /* 1. True Input Mode + Pull-Up */
+    GPIOA->MODER &= ~(3U << 14); // Input mode PA7
+    GPIOC->MODER &= ~(3U << 2);  // Input mode PC1
+    GPIOB->MODER &= ~(3U << 2);  // Input mode PB1
+
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~(3U << 14)) | (1U << 14); // Pull-Up PA7
+    GPIOC->PUPDR = (GPIOC->PUPDR & ~(3U << 2))  | (1U << 2);  // Pull-Up PC1
+    GPIOB->PUPDR = (GPIOB->PUPDR & ~(3U << 2))  | (1U << 2);  // Pull-Up PB1
+    for (volatile int i = 0; i < 5000; i++) { __NOP(); }
+
+    g_drv_diag.idr_pu_pa7 = (uint8_t)((GPIOA->IDR >> 7) & 1U);
+    g_drv_diag.idr_pu_pc1 = (uint8_t)((GPIOC->IDR >> 1) & 1U);
+    g_drv_diag.idr_pu_pb1 = (uint8_t)((GPIOB->IDR >> 1) & 1U);
+    g_drv_diag.pu_pa7 = ADC_PollSingleChannel(&hadc2, ADC_CHANNEL_4);
+    g_drv_diag.pu_pc1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_7);
+    g_drv_diag.pu_pb1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_12);
+
+    /* 2. True Input Mode + Pull-Down */
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~(3U << 14)) | (2U << 14); // Pull-Down PA7
+    GPIOC->PUPDR = (GPIOC->PUPDR & ~(3U << 2))  | (2U << 2);  // Pull-Down PC1
+    GPIOB->PUPDR = (GPIOB->PUPDR & ~(3U << 2))  | (2U << 2);  // Pull-Down PB1
+    for (volatile int i = 0; i < 5000; i++) { __NOP(); }
+
+    g_drv_diag.idr_pd_pa7 = (uint8_t)((GPIOA->IDR >> 7) & 1U);
+    g_drv_diag.idr_pd_pc1 = (uint8_t)((GPIOC->IDR >> 1) & 1U);
+    g_drv_diag.idr_pd_pb1 = (uint8_t)((GPIOB->IDR >> 1) & 1U);
+    g_drv_diag.pd_pa7 = ADC_PollSingleChannel(&hadc2, ADC_CHANNEL_4);
+    g_drv_diag.pd_pc1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_7);
+    g_drv_diag.pd_pb1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_12);
+
+    /* Restore original MODER and PUPDR */
+    GPIOA->MODER = orig_moder_a;
+    GPIOB->MODER = orig_moder_b;
+    GPIOC->MODER = orig_moder_c;
+    GPIOA->PUPDR &= ~(3U << 14);
+    GPIOC->PUPDR &= ~(3U << 2);
+    GPIOB->PUPDR &= ~(3U << 2);
+
+    /* Control pins state */
+    g_drv_diag.idr_fault = (uint8_t)((GPIOB->IDR >> 10) & 1U); // PB10 nFAULT
+    g_drv_diag.idr_sdo   = (uint8_t)((GPIOA->IDR >> 6)  & 1U); // PA6 SDO
+
+    /* 5. Hardware SPI Transfer */
+    for (uint8_t i = 0; i <= 6; i++) {
+        uint16_t tx = (1 << 15) | ((i & 0x0F) << 11);
+        HAL_GPIO_WritePin(foc->drv8353.cs_port, foc->drv8353.cs_pin, GPIO_PIN_RESET);
+        for (volatile int j = 0; j < 50; j++) { __NOP(); }
+        HAL_SPI_TransmitReceive(foc->drv8353.hspi, (uint8_t*)&tx, (uint8_t*)&g_drv_diag.drv_regs[i], 1, 10);
+        for (volatile int j = 0; j < 50; j++) { __NOP(); }
+        HAL_GPIO_WritePin(foc->drv8353.cs_port, foc->drv8353.cs_pin, GPIO_PIN_SET);
+        for (volatile int j = 0; j < 200; j++) { __NOP(); }
+    }
+
+    /* 6. Bitbang SPI test */
+    __HAL_SPI_DISABLE(foc->drv8353.hspi);
+    GPIO_InitTypeDef g = {0};
+    g.Pin = GPIO_PIN_5; g.Mode = GPIO_MODE_OUTPUT_PP; g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOA, &g); /* PA5 SCLK */
+    g.Pin = GPIO_PIN_6; g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &g); /* PA6 SDO/MISO */
+    g.Pin = GPIO_PIN_5; g.Mode = GPIO_MODE_OUTPUT_PP; g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &g); /* PB5 SDI/MOSI */
+
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, GPIO_PIN_SET);
+    for (volatile int k = 0; k < 500; k++) { __NOP(); }
+
+    for (uint8_t reg = 0; reg <= 6; reg++) {
+        uint16_t tx = (1 << 15) | ((reg & 0x0F) << 11);
+        HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, GPIO_PIN_RESET);
+        for (volatile int k = 0; k < 500; k++) { __NOP(); }
+
+        uint16_t rx = 0;
+        for (int b = 15; b >= 0; b--) {
+            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, (tx & (1 << b)) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
+            for (volatile int k = 0; k < 1700; k++) { __NOP(); }
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+            if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_6) == GPIO_PIN_SET) {
+                rx |= (1 << b);
+            }
+            for (volatile int k = 0; k < 1700; k++) { __NOP(); }
+        }
+
+        HAL_GPIO_WritePin(GPIOC, GPIO_PIN_6, GPIO_PIN_SET);
+        for (volatile int k = 0; k < 1000; k++) { __NOP(); }
+        g_drv_diag.bb_regs[reg] = rx;
+    }
+
+    /* Restore hardware SPI1 */
+    HAL_SPI_MspInit(foc->drv8353.hspi);
+    __HAL_SPI_ENABLE(foc->drv8353.hspi);
+
+    g_drv_diag.en_state = HAL_GPIO_ReadPin(foc->drv8353.en_port, foc->drv8353.en_pin);
+    g_drv_diag.cs_state = HAL_GPIO_ReadPin(foc->drv8353.cs_port, foc->drv8353.cs_pin);
+    g_drv_diag.count++;
 }
 
 static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
@@ -326,25 +444,33 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         CDC_Transmit_FS((uint8_t*)resp_msg, strlen(resp_msg));
     }
     else if (strncmp(cmd, "DRV_TEST", 8) == 0 || strncmp(cmd, "ADC_TEST", 8) == 0) {
-        static char resp[384];
-        uint16_t r_pa7 = ADC_PollSingleChannel(&hadc2, ADC_CHANNEL_4);  /* PA7 / SOB */
-        uint16_t r_pc1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_7);  /* PC1 / SOC */
-        uint16_t r_pb1 = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_12); /* PB1 / SOA */
-        uint16_t r_vbus = ADC_PollSingleChannel(&hadc1, ADC_CHANNEL_8); /* PC2 / VBUS */
-
-        uint16_t drv_regs[7] = {0};
-        for (uint8_t i = 0; i <= 6; i++) {
-            DRV8353_ReadRegister(&foc->drv8353, i, &drv_regs[i]);
-        }
+        static char resp[512];
+        DRV_RunDiagnostics();
 
         snprintf(resp, sizeof(resp),
-                 "ADC_RAW: PA7(SOB)=%u PC1(SOC)=%u PB1(SOA)=%u VBUS=%u\r\n"
-                 "ADC_JDR: JDR1_ADC1=%lu JDR1_ADC2=%lu OFF_A=%.1f OFF_B=%.1f SWAP=%d\r\n"
-                 "DRV_REGS: [0]=0x%03X [1]=0x%03X [2]=0x%03X [3]=0x%03X [4]=0x%03X [5]=0x%03X [6]=0x%03X\r\n",
-                 r_pa7, r_pc1, r_pb1, r_vbus,
-                 (unsigned long)hadc1.Instance->JDR1, (unsigned long)hadc2.Instance->JDR1,
-                 foc->offset_ia, foc->offset_ib, (int)foc->phase_swap_bc,
-                 drv_regs[0], drv_regs[1], drv_regs[2], drv_regs[3], drv_regs[4], drv_regs[5], drv_regs[6]);
+                 "ADC_RAW:    PA7(SOB)=%u PC1(SOC)=%u PB1(SOA)=%u VBUS=%u\r\n"
+                 "DIG_PU:     PA7=%d PC1=%d PB1=%d | DIG_PD: PA7=%d PC1=%d PB1=%d\r\n"
+                 "ADC_PU:     PA7=%u PC1=%u PB1=%u | ADC_PD: PA7=%u PC1=%u PB1=%u\r\n"
+                 "CTRL_PINS:  EN=%d CS=%d nFAULT=%d SDO=%d\r\n"
+                 "DRV_REGS:   [0]=0x%04X [1]=0x%04X [2]=0x%04X [3]=0x%04X [4]=0x%04X [5]=0x%04X [6]=0x%04X\r\n"
+                 "DRV_BB:     [0]=0x%04X [1]=0x%04X [2]=0x%04X [3]=0x%04X [4]=0x%04X [5]=0x%04X [6]=0x%04X\r\n",
+                 g_drv_diag.r_pa7, g_drv_diag.r_pc1, g_drv_diag.r_pb1, g_drv_diag.r_vbus,
+                 (int)g_drv_diag.idr_pu_pa7, (int)g_drv_diag.idr_pu_pc1, (int)g_drv_diag.idr_pu_pb1,
+                 (int)g_drv_diag.idr_pd_pa7, (int)g_drv_diag.idr_pd_pc1, (int)g_drv_diag.idr_pd_pb1,
+                 g_drv_diag.pu_pa7, g_drv_diag.pu_pc1, g_drv_diag.pu_pb1,
+                 g_drv_diag.pd_pa7, g_drv_diag.pd_pc1, g_drv_diag.pd_pb1,
+                 (int)g_drv_diag.en_state, (int)g_drv_diag.cs_state,
+                 (int)g_drv_diag.idr_fault, (int)g_drv_diag.idr_sdo,
+                 g_drv_diag.drv_regs[0], g_drv_diag.drv_regs[1], g_drv_diag.drv_regs[2],
+                 g_drv_diag.drv_regs[3], g_drv_diag.drv_regs[4], g_drv_diag.drv_regs[5], g_drv_diag.drv_regs[6],
+                 g_drv_diag.bb_regs[0], g_drv_diag.bb_regs[1], g_drv_diag.bb_regs[2],
+                 g_drv_diag.bb_regs[3], g_drv_diag.bb_regs[4], g_drv_diag.bb_regs[5], g_drv_diag.bb_regs[6]);
+        CDC_Transmit_FS((uint8_t*)resp, strlen(resp));
+    }
+    else if (strncmp(cmd, "DRV_INIT", 8) == 0) {
+        static char resp[128];
+        HAL_StatusTypeDef st = DRV8353_Init(&foc->drv8353, foc->hspi_drv, DRV_CS_GPIO_Port, DRV_CS_Pin, DRV_EN_GPIO_Port, DRV_EN_Pin);
+        snprintf(resp, sizeof(resp), "DRV_INIT: status=%d\r\n", (int)st);
         CDC_Transmit_FS((uint8_t*)resp, strlen(resp));
     }
     else if (strcmp(cmd, "ALIGN") == 0 || strncmp(cmd, "ALIGN ", 6) == 0) {
@@ -456,18 +582,29 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
     else if (strncmp(cmd, "IQ ", 3) == 0 || strncmp(cmd, "CURRENT ", 8) == 0) {
         float iq = (strncmp(cmd, "IQ ", 3) == 0) ? atof(&cmd[3]) : atof(&cmd[8]);
         if (motor->m_conf != NULL) utils_truncate_number_abs(&iq, motor->m_conf->l_current_max);
+        run_open_loop = 0;
+        open_loop_target_rpm = 0.0f;
+        open_loop_current_rpm = 0.0f;
         iq_target_dbg = iq;
         motor->m_iq_set = iq;
-        motor->m_motor_state.vq_int = motor->m_motor_state.vq;
-        motor->m_motor_state.vd_int = motor->m_motor_state.vd;
+        if (motor->m_state != MC_STATE_RUNNING) {
+            motor->m_motor_state.vq_int = 0.0f;
+            motor->m_motor_state.vd_int = 0.0f;
+            motor->m_motor_state.vq = 0.0f;
+            motor->m_motor_state.vd = 0.0f;
+        }
         motor->m_control_mode = CONTROL_MODE_CURRENT;
         motor->m_state = MC_STATE_RUNNING;
         run_foc_mode = 1;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
     else if (strncmp(cmd, "TORQUE ", 7) == 0 || strncmp(cmd, "FORCE ", 6) == 0) {
         float tau = atof((strncmp(cmd, "TORQUE ", 7) == 0) ? &cmd[7] : &cmd[6]);
+        run_open_loop = 0;
+        open_loop_target_rpm = 0.0f;
+        open_loop_current_rpm = 0.0f;
         motor->m_mit_p_des = motor->m_joint_angle;
         motor->m_mit_v_des = 0.0f;
         motor->m_mit_kp = 0.0f;
@@ -477,6 +614,7 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         motor->m_state = MC_STATE_RUNNING;
         run_foc_mode = 5;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
         foc_run_mit_control(motor);
     }
@@ -485,6 +623,9 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         float p_des_deg = 0.0f, v_des_rpm = 0.0f, kp = 5.0f, kd = 0.10f, t_ff = 0.0f;
         int parsed = sscanf((strncmp(cmd, "MIT ", 4) == 0) ? &cmd[4] : &cmd[4], "%f %f %f %f %f",
                             &p_des_deg, &v_des_rpm, &kp, &kd, &t_ff);
+        run_open_loop = 0;
+        open_loop_target_rpm = 0.0f;
+        open_loop_current_rpm = 0.0f;
         if (parsed >= 1) motor->m_mit_p_des = DEG2RAD_f(p_des_deg);
         if (parsed >= 2) motor->m_mit_v_des = RPM2RADPS_f(v_des_rpm);
         if (parsed >= 3) motor->m_mit_kp = kp;
@@ -494,6 +635,7 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         motor->m_state = MC_STATE_RUNNING;
         run_foc_mode = 5;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
         foc_run_mit_control(motor);
     }
@@ -501,11 +643,15 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         float vq = atof((strncmp(cmd, "VQ ", 3) == 0) ? &cmd[3] : &cmd[5]);
         extern volatile ADC_Readings_t g_adc_readings;
         float vbus = (g_adc_readings.vbus > 5.0f) ? g_adc_readings.vbus : 24.0f;
+        run_open_loop = 0;
+        open_loop_target_rpm = 0.0f;
+        open_loop_current_rpm = 0.0f;
         motor->m_motor_state.duty_now = vq / vbus;
         motor->m_control_mode = CONTROL_MODE_DUTY;
         motor->m_state = MC_STATE_RUNNING;
         run_foc_mode = 4;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
     else if (strncmp(cmd, "SETHOME", 7) == 0 || strncmp(cmd, "SET_HOME", 8) == 0 || strncmp(cmd, "ZERO", 4) == 0) {
@@ -538,10 +684,14 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         // QUAY VỀ VỊ TRÍ HOME (0.0 ĐỘ)
         float duration_s = 1.0f;
         if (strncmp(cmd, "GOHOME ", 7) == 0) duration_s = atof(&cmd[7]);
+        run_open_loop = 0;
+        open_loop_target_rpm = 0.0f;
+        open_loop_current_rpm = 0.0f;
         foc_start_trajectory(motor, 0.0f, duration_s, 3.0f);
         pos_target_dbg = 0.0f;
         run_foc_mode = 2;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
     else if (strncmp(cmd, "MOVE ", 5) == 0 || (isdigit((unsigned char)cmd[0]) || (cmd[0] == '-' && isdigit((unsigned char)cmd[1])))) {
@@ -568,11 +718,15 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
             }
             if (duration_s < 0.05f) duration_s = 0.05f;
 
+            run_open_loop = 0;
+            open_loop_target_rpm = 0.0f;
+            open_loop_current_rpm = 0.0f;
             float target_rad = DEG2RAD_f(target_deg);
             foc_start_trajectory(motor, target_rad, duration_s, current_a);
             pos_target_dbg = target_rad;
             run_foc_mode = 2;
             foc->fault = MC_FAULT_NONE;
+            comm_can_disable_watchdog();
             TIM1_EnsureMoeEnabled();
         }
     }
@@ -585,6 +739,7 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         run_foc_mode = 2;
         run_open_loop = 0;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
     else if (strncmp(cmd, "POS ", 4) == 0 || strncmp(cmd, "ANGLE ", 6) == 0) {
@@ -595,6 +750,7 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         run_foc_mode = 2;
         run_open_loop = 0;
         foc->fault = MC_FAULT_NONE;
+        comm_can_disable_watchdog();
         TIM1_EnsureMoeEnabled();
     }
     else if (strncmp(cmd, "SLOT ", 5) == 0) {
@@ -607,6 +763,7 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
             pos_target_dbg = target_rad;
             run_foc_mode = 2;
             foc->fault = MC_FAULT_NONE;
+            comm_can_disable_watchdog();
             TIM1_EnsureMoeEnabled();
         }
     }
@@ -663,11 +820,21 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
                     open_loop_voltage = 9.0f; // Điện áp thắng ma sát hộp số cycloid
                     foc->conf.foc_motor_flux_linkage = 0.0300f;
                     if (motor->m_conf != NULL) motor->m_conf->foc_motor_flux_linkage = 0.0300f;
-                    foc->conf.foc_current_kp = 0.80f;
-                    foc->conf.foc_current_ki = 18100.0f;
+                    foc->conf.foc_current_kp = 0.25f;
+                    foc->conf.foc_current_ki = 4500.0f;
+                    foc->conf.s_pid_kp = 0.0010f;
+                    foc->conf.s_pid_ki = 0.0015f;
+                    foc->conf.p_pid_kp = 35.0f;
+                    foc->conf.p_pid_ki = 15.0f;
+                    foc->conf.p_pid_kd = 0.80f;
                     if (motor->m_conf != NULL) {
-                        motor->m_conf->foc_current_kp = 0.80f;
-                        motor->m_conf->foc_current_ki = 18100.0f;
+                        motor->m_conf->foc_current_kp = 0.25f;
+                        motor->m_conf->foc_current_ki = 4500.0f;
+                        motor->m_conf->s_pid_kp = 0.0010f;
+                        motor->m_conf->s_pid_ki = 0.0015f;
+                        motor->m_conf->p_pid_kp = 35.0f;
+                        motor->m_conf->p_pid_ki = 15.0f;
+                        motor->m_conf->p_pid_kd = 0.80f;
                     }
                 }
             }
@@ -752,7 +919,12 @@ static void ProcessCommand(FOC_Controller_t *foc, char *cmd)
         if (dir == 1 || dir == -1) {
             foc->conf.encoder_direction = dir;
             if (motor->m_conf != NULL) motor->m_conf->encoder_direction = dir;
+            EncoderCalStore_SaveAlignment(foc->zero_electric_angle, dir);
         }
+    }
+    else if (strcmp(cmd, "TEST_DIR") == 0 || strcmp(cmd, "DIRTEST") == 0) {
+        extern volatile int run_direction_test;
+        run_direction_test = 1;
     }
     else if (strncmp(cmd, "SWAPBC ", 7) == 0 || strncmp(cmd, "SWAP ", 5) == 0) {
         int swap = atoi((strncmp(cmd, "SWAPBC ", 7) == 0) ? &cmd[7] : &cmd[5]);
@@ -941,6 +1113,7 @@ void Comm_Telemetry_Process(FOC_Controller_t *foc)
 
     while (s_rx_queue_tail != s_rx_queue_head) {
         uint8_t tail = s_rx_queue_tail;
+        comm_can_disable_watchdog();
         ProcessCommand(foc, s_rx_command_queue[tail]);
         s_rx_queue_tail = (uint8_t)((tail + 1U) % RX_COMMAND_QUEUE_DEPTH);
     }
