@@ -259,15 +259,25 @@ void foc_start_trajectory(motor_all_state_t *motor, float target_angle_rad, floa
 	if (motor == NULL || motor->m_conf == NULL) return;
 
 	float delta_angle = fabsf(target_angle_rad - motor->m_joint_angle);
-	if (duration_s <= 0.05f) {
-		float duration_scale = (motor->m_conf->gear_ratio <= 1.05f) ? 0.25f : 0.35f;
-		float base_time = (motor->m_conf->gear_ratio <= 1.05f) ? 0.35f : 0.50f;
-		duration_s = base_time + delta_angle * duration_scale;
-		if (duration_s > 3.0f) duration_s = 3.0f;
-	} else if (motor->m_conf->gear_ratio <= 1.05f && delta_angle > 1.8f && duration_s < 0.90f) {
-		// For 120-deg or larger bare motor direct-drive moves, ensure at least 0.90s
-		// to allow clean minimum-jerk deceleration without inertia slip
-		duration_s = 0.90f;
+	float gear_ratio = (motor->m_conf->gear_ratio > 0.1f) ? motor->m_conf->gear_ratio : 17.0f;
+	if (gear_ratio <= 1.05f) {
+		if (duration_s <= 0.05f) {
+			duration_s = 0.35f + delta_angle * 0.25f;
+			if (duration_s > 3.0f) duration_s = 3.0f;
+		} else if (delta_angle > 1.8f && duration_s < 0.90f) {
+			// For 120-deg or larger bare motor direct-drive moves, ensure at least 0.90s
+			// to allow clean minimum-jerk deceleration without inertia slip
+			duration_s = 0.90f;
+		}
+	} else {
+		// For 1:17 Cycloid Gearbox:
+		// Natural smooth duration: ~0.8s for 30 deg, ~1.1s for 45 deg, ~1.6s for 90 deg
+		if (duration_s <= 0.05f) {
+			duration_s = 0.50f + delta_angle * 0.70f;
+			if (duration_s > 3.5f) duration_s = 3.5f;
+		} else if (duration_s > 8.0f) {
+			duration_s = 8.0f;
+		}
 	}
 	if (max_current_a < 0.5f) max_current_a = 0.5f;
 	if (max_current_a > 5.0f) max_current_a = 5.0f;
@@ -346,29 +356,39 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 	float actual_joint_vel = (motor->m_speed_est_fast / pole_pairs) / gear_ratio; // Output rad/s
 	float vel_error = target_vel_rad_s - actual_joint_vel;
 
-	// 3. Friction Feedforward (Zero for direct drive bare motor, 0.35A for cycloid gearbox)
-	float iq_friction_ff = (gear_ratio <= 1.05f) ? 0.0f : (0.35f * tanhf(target_vel_rad_s / 0.05f));
+	// 3. Friction Feedforward (Zero for direct drive bare motor, 0.85A for cycloid gearbox)
+	float iq_friction_ff = (gear_ratio <= 1.05f) ? 0.0f : (0.85f * tanhf(target_vel_rad_s / 0.05f));
 
 	// 4. MIT Impedance PD Controller with bounded stiction integral
-	// Direct drive bare motor: Kp = 32.0 A/rad, Kd = 0.38 A/(rad/s), Ki = 25.0 A/(rad*s)
+	// Direct drive bare motor: Kp = 10.5 A/rad, Kd = 0.075 A/(rad/s), Ki = 1.5 A/(rad*s)
 	float p_gain, d_gain, ki_gain;
 	if (gear_ratio <= 1.05f) {
 		p_gain = 10.5f;
 		d_gain = 0.075f;
 		ki_gain = 1.5f;
 	} else {
-		p_gain = conf_now->p_pid_kp;
-		d_gain = conf_now->p_pid_kd;
-		ki_gain = conf_now->p_pid_ki;
+		// For 1:17 Cycloid Gearbox:
+		// Active gains: Kp = 35.0 A/rad, Kd = 0.80 A/(rad/s), Ki = 15.0 A/(rad*s)
+		p_gain = (conf_now->p_pid_kp > 1.0f) ? conf_now->p_pid_kp : 35.0f;
+		d_gain = (conf_now->p_pid_kd > 0.01f) ? conf_now->p_pid_kd : 0.80f;
+		ki_gain = (conf_now->p_pid_ki > 0.01f) ? conf_now->p_pid_ki : 15.0f;
 	}
 	float eff_pos_error = error;
-	if (gear_ratio <= 1.05f && fabsf(target_vel_rad_s) < 0.001f && fabsf(error) < 0.00060f) {
-		eff_pos_error = 0.0f;
+	if (gear_ratio <= 1.05f) {
+		if (fabsf(target_vel_rad_s) < 0.001f && fabsf(error) < 0.00060f) {
+			eff_pos_error = 0.0f;
+		}
+	} else {
+		// Backlash deadband filter (0.00150 rad = 0.086 deg) for cycloid pin tolerance
+		if (fabsf(target_vel_rad_s) < 0.001f && fabsf(error) < 0.00150f) {
+			eff_pos_error = 0.0f;
+			vel_error = 0.0f;
+		}
 	}
 	float p_term = eff_pos_error * p_gain;
 	float d_term = vel_error * d_gain;
 	if (ki_gain > 0.0f) {
-		float max_pos_i = (gear_ratio <= 1.05f) ? 0.020f : 0.40f;
+		float max_pos_i = (gear_ratio <= 1.05f) ? 0.020f : 2.00f;
 		if (gear_ratio <= 1.05f) {
 			// Standard Industrial Integral Deadband (0.00100 rad = 0.057 deg)
 			// Suspends integration within tolerance deadband to eliminate limit cycles and cogging hunting.
@@ -383,10 +403,14 @@ void foc_run_pid_control_pos(bool index_found, float dt, motor_all_state_t *moto
 			}
 			// Within deadband: d(m_pos_i_term)/dt = 0 (stable hold, no bleed-slip cycle).
 		} else {
-			if (fabsf(error) < 0.087f) {
-				motor->m_pos_i_term += ki_gain * error * dt;
+			// For 1:17 gearbox, allow integration up to 0.70 rad (40 deg)
+			// with deadband 0.0015 rad (0.086 deg) to prevent hunting
+			float deadband = 0.00150f;
+			if (fabsf(error) > deadband && fabsf(error) < 0.70f) {
+				float eff_error = (error > 0.0f) ? (error - deadband) : (error + deadband);
+				motor->m_pos_i_term += ki_gain * eff_error * dt;
 				utils_truncate_number_abs(&motor->m_pos_i_term, max_pos_i);
-			} else {
+			} else if (fabsf(error) >= 0.70f) {
 				motor->m_pos_i_term = 0.0f;
 			}
 		}
@@ -446,7 +470,7 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	}
 
 	/* Smooth continuous acceleration ramp from 0 to target speed */
-	float default_ramp = (gear_ratio_speed <= 1.05f) ? 4200.0f : 1500.0f;
+	float default_ramp = (gear_ratio_speed <= 1.05f) ? 4200.0f : 1800.0f;
 	float ramp_rate = (conf_now->s_pid_ramp_erpms_s > 100.0f && gear_ratio_speed > 1.05f) ? conf_now->s_pid_ramp_erpms_s : default_ramp;
 	utils_step_towards((float*)&motor->m_speed_pid_set_rpm, motor->m_speed_command_rpm, ramp_rate * dt);
 
@@ -465,8 +489,21 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	}
 
 	/* Proportional + Damping controller with integral action */
-	float default_kp = (gear_ratio_speed <= 1.05f) ? 0.00020f : 0.0015f;
-	float speed_kp = (conf_now->s_pid_kp > 0.00001f) ? conf_now->s_pid_kp : default_kp;
+	float speed_kp;
+	float speed_ki;
+	float iq_friction;
+	if (gear_ratio_speed <= 1.05f) {
+		speed_kp = (conf_now->s_pid_kp > 0.00001f) ? conf_now->s_pid_kp : 0.00020f;
+		speed_ki = (conf_now->s_pid_ki > 0.00001f) ? conf_now->s_pid_ki : 0.00025f;
+		iq_friction = 0.035f * tanhf(target_mech_rpm / 10.0f);
+	} else {
+		/* Geared transmission (1:17 Cycloid Gearbox)
+		 * Feedforward-dominant: 0.85A overcomes cam friction smoothly,
+		 * gentle Kp/Ki gains prevent resonance and limit cycling */
+		speed_kp = (conf_now->s_pid_kp > 0.00001f && conf_now->s_pid_kp < 0.0020f) ? conf_now->s_pid_kp : 0.0010f;
+		speed_ki = (conf_now->s_pid_ki > 0.00001f && conf_now->s_pid_ki < 0.0030f) ? conf_now->s_pid_ki : 0.0015f;
+		iq_friction = 0.85f * tanhf(target_mech_rpm / 5.0f);
+	}
 	float p_term = speed_kp * error_erpm;
 
 	float erpm_diff = erpm - motor->m_speed_d_filter_proc;
@@ -475,20 +512,13 @@ void foc_run_pid_control_speed(bool index_found, float dt, motor_all_state_t *mo
 	float d_term = -kd_gain * erpm_diff / dt;
 	utils_truncate_number_abs(&d_term, SPEED_IQ_D_MAX_A);
 
-	/* Smooth continuous friction feedforward (~0.035A dynamic friction for bare motor) */
-	float iq_friction = (gear_ratio_speed <= 1.05f)
-		? (0.035f * tanhf(target_mech_rpm / 10.0f))
-		: (0.12f * tanhf(target_mech_rpm / 15.0f));
-
-	/* Bidirectional speed current limits: strictly bounded for bare low-inertia motor */
+	/* Bidirectional speed current limits */
 	float iq_limit = (gear_ratio_speed <= 1.05f) ? 2.50f : conf_now->l_current_max;
 	if (iq_limit < 0.2f) iq_limit = 0.2f;
 	float iq_min = -iq_limit;
 	float iq_max = iq_limit;
 
-	/* Speed Integral action with anti-windup: bounded to 1.50A for bare motor */
-	float default_ki = (gear_ratio_speed <= 1.05f) ? 0.00025f : 0.0015f;
-	float speed_ki = (conf_now->s_pid_ki > 0.00001f) ? conf_now->s_pid_ki : default_ki;
+	/* Speed Integral action with anti-windup */
 	float i_max = (gear_ratio_speed <= 1.05f) ? 1.50f : (conf_now->l_current_max * 0.75f);
 	if (i_max > 3.00f) i_max = 3.00f;
 	if (i_max < 0.20f) i_max = 0.20f;
